@@ -31,6 +31,14 @@ android {
             System.getenv("MAPS_API_KEY") ?: localProps.getProperty("MAPS_API_KEY", "")
     }
 
+    // CI points DEBUG_KEYSTORE at the release keystore it decoded from secrets
+    // (see docs/ci.md). Locally this is unset and AGP's usual debug key is used.
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("DEBUG_KEYSTORE")?.let { storeFile = file(it) }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
