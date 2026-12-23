@@ -10,8 +10,8 @@ saches où faire le plein sans faire le tour de la ville.
 
 - Te localise et affiche les stations proches sur Google Maps, avec des
   prix colorés du vert (moins cher) au rouge
-- **Ma position** : un cercle autour de toi avec les N stations les plus
-  proches — plus tu en demandes, plus le cercle s'élargit
+- **Ma position** : un cercle autour de toi, de 2 à 100 km au choix avec
+  le bouton en haut, avec les stations qui s'y trouvent
 - **Épingle** : un appui long sur la carte déplace le centre du cercle
   ailleurs (le chalet, le chemin du retour…)
 - Le bouton ⌖ enlève l'épingle, te recentre et recharge les prix

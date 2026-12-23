@@ -160,18 +160,19 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
     var filterMode by remember {
         val saved = prefs.getString("filterMode", MODE_REGION) ?: MODE_REGION
         // "Rayon" is hidden for now; anyone who had it lands on the circle mode.
-        mutableStateOf(if (saved == MODE_RADIUS && !SHOW_RADIUS_SETTING) MODE_POSITION else saved)
+        mutableStateOf(if (saved == MODE_RADIUS) MODE_POSITION else saved)
     }
     // A long-press on the map drops a pin that replaces the user's position as the search centre.
     var pinLocation by remember { mutableStateOf<LatLng?>(null) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var forceNextRefresh by remember { mutableStateOf(false) }
-    var selectedRadiusKm by remember { mutableStateOf(prefs.getFloat("selectedRadiusKm", 25f).toDouble()) }
+    var selectedRadiusKm by remember { mutableStateOf(prefs.getFloat("selectedRadiusKm", 10f).toDouble()) }
     var maxStationsToShow by remember { mutableIntStateOf(5) }
 
     var showPreferences by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var stationsMenuExpanded by remember { mutableStateOf(false) }
+    var radiusMenuExpanded by remember { mutableStateOf(false) }
 
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(LatLng(0.0, 0.0), 10f)
@@ -202,8 +203,11 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
     // Where distances are measured from: the dropped pin, else the user.
     val searchCenter: LatLng? = pinLocation ?: userLocation?.let { LatLng(it.latitude, it.longitude) }
     // In circle mode the radius is however far the Nth-closest station is.
-    val circleRadiusKm: Double? =
-        if (filterMode == MODE_POSITION) gasStations.mapNotNull { it.distanceKm }.maxOrNull() else null
+    val circleRadiusKm: Double? = when {
+        filterMode != MODE_POSITION -> null
+        CIRCLE_BY_STATION_COUNT -> gasStations.mapNotNull { it.distanceKm }.maxOrNull()
+        else -> selectedRadiusKm
+    }
 
     val fetchAndFit: suspend (Location?, String, Int) -> Unit = { loc, fuelType, numStations ->
         isLoading = true
@@ -212,25 +216,27 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                 Location("pin").apply { latitude = pin.latitude; longitude = pin.longitude }
             } ?: loc
             val regionFilter = if (filterMode == MODE_REGION) selectedRegion else null
-            val radiusFilter = if (filterMode == MODE_RADIUS) selectedRadiusKm else null
+            val byRadius = filterMode == MODE_POSITION && !CIRCLE_BY_STATION_COUNT
+            val radiusFilter = if (byRadius) selectedRadiusKm else null
             val force = forceNextRefresh
             forceNextRefresh = false
             val fetchedStations = gasStationRepository.getGasStations(
-                center, fuelType, numStations,
+                center, fuelType, if (byRadius) CIRCLE_MAX_STATIONS else numStations,
                 radiusKm = radiusFilter,
                 region = regionFilter,
-                nearestOnly = filterMode == MODE_POSITION,
+                nearestOnly = filterMode == MODE_POSITION && CIRCLE_BY_STATION_COUNT,
                 forceRefresh = force
             )
             gasStations.clear()
             gasStations.addAll(fetchedStations)
 
-            if (fetchedStations.isNotEmpty()) {
+            // In radius mode fit the circle even when it holds no station.
+            if (fetchedStations.isNotEmpty() || (byRadius && center != null)) {
                 val boundsBuilder = LatLngBounds.builder()
                 center?.let { c ->
                     boundsBuilder.include(LatLng(c.latitude, c.longitude))
                     // Fit the whole circle, not just the stations inside it.
-                    val r = fetchedStations.mapNotNull { it.distanceKm }.maxOrNull()
+                    val r = if (byRadius) selectedRadiusKm else fetchedStations.mapNotNull { it.distanceKm }.maxOrNull()
                     if (filterMode == MODE_POSITION && r != null) {
                         val dLat = r / 111.32
                         val dLon = r / (111.32 * cos(Math.toRadians(c.latitude)))
@@ -408,13 +414,14 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Row 1: Stations | (spacer) | Preferences
+                // Row 1: Radius (or station count) | (spacer) | Preferences
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(modifier = Modifier.shadow(4.dp, RoundedCornerShape(8.dp))) {
+                    // Hidden for now, kept for CIRCLE_BY_STATION_COUNT.
+                    if (CIRCLE_BY_STATION_COUNT) Box(modifier = Modifier.shadow(4.dp, RoundedCornerShape(8.dp))) {
                         Button(
                             onClick = { stationsMenuExpanded = true },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xE8F5F5F5), contentColor = Color.Black),
@@ -434,6 +441,30 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                         ) {
                             listOf(1, 3, 5, 10, 15, 20, 30).forEach { n ->
                                 DropdownMenuItem(text = { Text("$n stations", color = Color.Black) }, onClick = { maxStationsToShow = n; stationsMenuExpanded = false })
+                            }
+                        }
+                    }
+                    // The radius only means something around a position, not for a region.
+                    if (!CIRCLE_BY_STATION_COUNT && filterMode == MODE_POSITION) Box(modifier = Modifier.shadow(4.dp, RoundedCornerShape(8.dp))) {
+                        Button(
+                            onClick = { radiusMenuExpanded = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xE8F5F5F5), contentColor = Color.Black),
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF888888)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("${selectedRadiusKm.toInt()} km")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        DropdownMenu(
+                            expanded = radiusMenuExpanded,
+                            onDismissRequest = { radiusMenuExpanded = false },
+                            modifier = Modifier.background(Color(0xE8F5F5F5)).border(1.dp, Color(0xFF888888), RoundedCornerShape(8.dp))
+                        ) {
+                            RADIUS_OPTIONS_KM.forEach { km ->
+                                DropdownMenuItem(text = { Text("$km km", color = Color.Black) }, onClick = { selectedRadiusKm = km.toDouble(); radiusMenuExpanded = false })
                             }
                         }
                     }
@@ -485,8 +516,6 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                     onFilterModeChange = { filterMode = it },
                     selectedRegion = selectedRegion,
                     onRegionChange = { selectedRegion = it },
-                    selectedRadiusKm = selectedRadiusKm,
-                    onRadiusChange = { selectedRadiusKm = it },
                     onDismiss = { showPreferences = false }
                 )
             }
@@ -498,9 +527,16 @@ const val MODE_REGION = "Région"
 const val MODE_POSITION = "Position"
 const val MODE_RADIUS = "Rayon"
 
-// The fixed-radius filter is kept but hidden: the circle mode replaced it.
-// Flip to true to bring the "Rayon" option back in the settings.
-const val SHOW_RADIUS_SETTING = false
+// Circle mode is sized by a radius picked from the top-bar button.
+// Flip to true to go back to the "N stations" button, where the circle
+// grows to reach the Nth-nearest station instead.
+const val CIRCLE_BY_STATION_COUNT = false
+
+val RADIUS_OPTIONS_KM = listOf(2, 5, 10, 25, 50, 100)
+
+// Most stations drawn inside the radius (cheapest first, by price/distance
+// score); a big radius in Montréal would otherwise put hundreds of pins up.
+const val CIRCLE_MAX_STATIONS = 40
 
 val quebecRegions = listOf(
     "Abitibi-Témiscamingue",
@@ -530,13 +566,10 @@ fun PreferencesDialog(
     onFilterModeChange: (String) -> Unit,
     selectedRegion: String,
     onRegionChange: (String) -> Unit,
-    selectedRadiusKm: Double,
-    onRadiusChange: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
     var regionMenuExpanded by remember { mutableStateOf(false) }
-    var radiusMenuExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -571,31 +604,16 @@ fun PreferencesDialog(
                 if (filterMode != MODE_REGION) {
                     Text(
                         "Le cercle part de ta position, ou d'une épingle (appui long sur la carte). " +
-                            "Plus tu demandes de stations, plus il s'élargit.",
+                            if (CIRCLE_BY_STATION_COUNT) "Plus tu demandes de stations, plus il s'élargit."
+                            else "Choisis son rayon avec le bouton en haut à gauche.",
                         fontSize = 12.sp,
                         color = Color(0xFF555555)
                     )
                 }
 
-                if (SHOW_RADIUS_SETTING && filterMode != MODE_REGION) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        listOf(MODE_POSITION, MODE_RADIUS).forEach { mode ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .selectable(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
-                                    .padding(end = 16.dp)
-                            ) {
-                                RadioButton(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
-                                Text(if (mode == MODE_RADIUS) "Rayon fixe" else "Selon le nb de stations", modifier = Modifier.padding(start = 4.dp))
-                            }
-                        }
-                    }
-                }
-
-                if (filterMode == MODE_REGION || filterMode == MODE_RADIUS) Box {
+                if (filterMode == MODE_REGION) Box {
                     Button(
-                        onClick = { if (filterMode == MODE_REGION) regionMenuExpanded = true else radiusMenuExpanded = true },
+                        onClick = { regionMenuExpanded = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF0F0F0), contentColor = Color.Black),
                         shape = RoundedCornerShape(8.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF888888)),
@@ -603,30 +621,19 @@ fun PreferencesDialog(
                         modifier = Modifier.height(44.dp)
                     ) {
                         Text(
-                            if (filterMode == MODE_REGION) selectedRegion else "${selectedRadiusKm.toInt()} km",
+                            selectedRegion,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
-                    if (filterMode == MODE_REGION) {
-                        DropdownMenu(
-                            expanded = regionMenuExpanded,
-                            onDismissRequest = { regionMenuExpanded = false }
-                        ) {
-                            quebecRegions.forEach { r ->
-                                DropdownMenuItem(text = { Text(r) }, onClick = { onRegionChange(r); regionMenuExpanded = false })
-                            }
-                        }
-                    } else {
-                        DropdownMenu(
-                            expanded = radiusMenuExpanded,
-                            onDismissRequest = { radiusMenuExpanded = false }
-                        ) {
-                            listOf(5, 10, 25, 50, 100, 200).forEach { km ->
-                                DropdownMenuItem(text = { Text("$km km") }, onClick = { onRadiusChange(km.toDouble()); radiusMenuExpanded = false })
-                            }
+                    DropdownMenu(
+                        expanded = regionMenuExpanded,
+                        onDismissRequest = { regionMenuExpanded = false }
+                    ) {
+                        quebecRegions.forEach { r ->
+                            DropdownMenuItem(text = { Text(r) }, onClick = { onRegionChange(r); regionMenuExpanded = false })
                         }
                     }
                 }
