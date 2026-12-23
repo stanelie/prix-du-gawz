@@ -51,7 +51,8 @@ class GasStationRepository {
         radiusKm: Double? = null,
         region: String? = "Capitale-Nationale",
         nearestOnly: Boolean = false,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludeCostco: Boolean = false
     ): List<GasStation> {
         return withContext(Dispatchers.IO) {
             try {
@@ -61,7 +62,10 @@ class GasStationRepository {
                         cachedStations = it
                         cachedAtMs = now
                     }
-                processStations(rawStations, center, fuelType, maxStations, radiusKm, region, nearestOnly)
+                // Drop Costco before ranking, so the other stations fill the slots.
+                val stations = if (excludeCostco) rawStations.filterNot { it.isCostco }
+                    else rawStations
+                processStations(stations, center, fuelType, maxStations, radiusKm, region, nearestOnly)
             } catch (e: Exception) {
                 Log.e("GasStationRepository", "Error fetching or processing gas stations: ", e)
                 emptyList()
@@ -170,6 +174,7 @@ class GasStationRepository {
                     GasStation(
                         id = feature.properties.name ?: feature.properties.brand ?: "Unknown",
                         name = feature.properties.name ?: feature.properties.brand ?: "Unknown",
+                        brand = feature.properties.brand,
                         address = feature.properties.address ?: "",
                         region = feature.properties.region,
                         latitude = lat,

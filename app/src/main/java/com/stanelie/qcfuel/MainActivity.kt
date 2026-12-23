@@ -14,6 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -163,6 +165,8 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
         mutableStateOf(if (saved == MODE_RADIUS) MODE_POSITION else saved)
     }
     // A long-press on the map drops a pin that replaces the user's position as the search centre.
+    // Costco needs a membership, so let people hide it.
+    var excludeCostco by remember { mutableStateOf(prefs.getBoolean("excludeCostco", false)) }
     var pinLocation by remember { mutableStateOf<LatLng?>(null) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var forceNextRefresh by remember { mutableStateOf(false) }
@@ -225,7 +229,8 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                 radiusKm = radiusFilter,
                 region = regionFilter,
                 nearestOnly = filterMode == MODE_POSITION && CIRCLE_BY_STATION_COUNT,
-                forceRefresh = force
+                forceRefresh = force,
+                excludeCostco = excludeCostco
             )
             gasStations.clear()
             gasStations.addAll(fetchedStations)
@@ -283,14 +288,15 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
         fetchAndFit(userLocation, selectedFuelType, maxStationsToShow)
     }
 
-    LaunchedEffect(selectedFuelType, maxStationsToShow, selectedRegion, filterMode, selectedRadiusKm, pinLocation, refreshTrigger) {
+    LaunchedEffect(selectedFuelType, maxStationsToShow, selectedRegion, filterMode, selectedRadiusKm, pinLocation, refreshTrigger, excludeCostco) {
         if (userLocation != null || gasStations.isNotEmpty()) {
             fetchAndFit(userLocation, selectedFuelType, maxStationsToShow)
         }
     }
 
-    LaunchedEffect(filterMode, selectedRegion, selectedRadiusKm, selectedFuelType) {
+    LaunchedEffect(filterMode, selectedRegion, selectedRadiusKm, selectedFuelType, excludeCostco) {
         prefs.edit()
+            .putBoolean("excludeCostco", excludeCostco)
             .putString("filterMode", filterMode)
             .putString("selectedFuelType", selectedFuelType)
             .putString("selectedRegion", selectedRegion)
@@ -512,6 +518,8 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                 PreferencesDialog(
                     fuelType = selectedFuelType,
                     onFuelTypeChange = { selectedFuelType = it },
+                    excludeCostco = excludeCostco,
+                    onExcludeCostcoChange = { excludeCostco = it },
                     filterMode = filterMode,
                     onFilterModeChange = { filterMode = it },
                     selectedRegion = selectedRegion,
@@ -562,6 +570,8 @@ val quebecRegions = listOf(
 fun PreferencesDialog(
     fuelType: String,
     onFuelTypeChange: (String) -> Unit,
+    excludeCostco: Boolean,
+    onExcludeCostcoChange: (Boolean) -> Unit,
     filterMode: String,
     onFilterModeChange: (String) -> Unit,
     selectedRegion: String,
@@ -575,7 +585,11 @@ fun PreferencesDialog(
         onDismissRequest = onDismiss,
         title = { Text("Préférences") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Scrolls: the settings outgrew a phone screen once the Costco toggle arrived.
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text("Carburant", fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 // Stacked: three options side by side don't fit a phone-width dialog.
                 Column {
@@ -590,6 +604,11 @@ fun PreferencesDialog(
                             Text(option, fontSize = 14.sp)
                         }
                     }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cacher les Costco", modifier = Modifier.weight(1f))
+                    Switch(checked = excludeCostco, onCheckedChange = onExcludeCostcoChange)
                 }
 
                 Text("Chercher autour de", fontWeight = FontWeight.Medium, fontSize = 14.sp)

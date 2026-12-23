@@ -17,6 +17,7 @@ saches où faire le plein sans faire le tour de la ville.
 - Le bouton ⌖ enlève l'épingle, te recentre et recharge les prix
 - Ou cherche par **région** administrative, au choix dans les préférences
 - Carburant (ordinaire, super, diesel) dans les préférences
+- Pas de carte Costco? Cache-les d'un coup dans les préférences
 
 Les données viennent du fichier public de la Régie de l'énergie du Québec :
 `https://regieessencequebec.ca/stations.geojson.gz`.
