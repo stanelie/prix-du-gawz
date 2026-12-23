@@ -14,16 +14,21 @@ android {
         applicationId = "com.stanelie.qcfuel"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        // CI (.github/workflows/release.yml) sets VERSION_CODE to the commit count on
+        // main and VERSION_NAME to 1.1.<that count>, so every release installs over
+        // the previous one. Local builds keep these defaults.
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 2
+        versionName = System.getenv("VERSION_NAME") ?: "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Google Maps key lives in local.properties (not committed): MAPS_API_KEY=...
+        // In CI it comes from the MAPS_API_KEY environment variable instead.
         val localProps = Properties().apply {
             rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         }
-        manifestPlaceholders["MAPS_API_KEY"] = localProps.getProperty("MAPS_API_KEY", "")
+        manifestPlaceholders["MAPS_API_KEY"] =
+            System.getenv("MAPS_API_KEY") ?: localProps.getProperty("MAPS_API_KEY", "")
     }
 
     buildTypes {

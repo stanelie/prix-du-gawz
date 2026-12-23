@@ -1,0 +1,32 @@
+# Builds and unit-tests every branch except main. Runs without any secrets, so
+# anything pushed here (by you, a Claude cloud session, anyone) can't reach the
+# signing key. The debug APK it produces is signed with a throwaway CI key and
+# has no Maps key: good for "does it compile", not for installing.
+name: Build
+
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: app/build/reports/
+          retention-days: 7
