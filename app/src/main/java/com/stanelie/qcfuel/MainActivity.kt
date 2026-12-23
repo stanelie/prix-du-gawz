@@ -31,12 +31,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -74,9 +75,11 @@ import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
+import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
@@ -85,6 +88,7 @@ import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.maps.android.compose.rememberUpdatedMarkerState
 import com.stanelie.qcfuel.ui.theme.QcfuelTheme
 import kotlinx.coroutines.launch
+import kotlin.math.cos
 import kotlinx.coroutines.tasks.await
 
 class MainActivity : ComponentActivity() {
@@ -151,15 +155,22 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
 
     val prefs = remember { context.getSharedPreferences("qcfuel_prefs", Context.MODE_PRIVATE) }
 
-    var selectedFuelType by remember { mutableStateOf("Ordinaire") }
+    var selectedFuelType by remember { mutableStateOf(prefs.getString("selectedFuelType", "Ordinaire") ?: "Ordinaire") }
     var selectedRegion by remember { mutableStateOf(prefs.getString("selectedRegion", "Capitale-Nationale") ?: "Capitale-Nationale") }
-    var filterMode by remember { mutableStateOf(prefs.getString("filterMode", "Région") ?: "Région") }
+    var filterMode by remember {
+        val saved = prefs.getString("filterMode", MODE_REGION) ?: MODE_REGION
+        // "Rayon" is hidden for now; anyone who had it lands on the circle mode.
+        mutableStateOf(if (saved == MODE_RADIUS && !SHOW_RADIUS_SETTING) MODE_POSITION else saved)
+    }
+    // A long-press on the map drops a pin that replaces the user's position as the search centre.
+    var pinLocation by remember { mutableStateOf<LatLng?>(null) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+    var forceNextRefresh by remember { mutableStateOf(false) }
     var selectedRadiusKm by remember { mutableStateOf(prefs.getFloat("selectedRadiusKm", 25f).toDouble()) }
     var maxStationsToShow by remember { mutableIntStateOf(5) }
 
     var showPreferences by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var fuelMenuExpanded by remember { mutableStateOf(false) }
     var stationsMenuExpanded by remember { mutableStateOf(false) }
 
     val cameraPositionState = rememberCameraPositionState {
@@ -188,27 +199,57 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
         }
     }
 
+    // Where distances are measured from: the dropped pin, else the user.
+    val searchCenter: LatLng? = pinLocation ?: userLocation?.let { LatLng(it.latitude, it.longitude) }
+    // In circle mode the radius is however far the Nth-closest station is.
+    val circleRadiusKm: Double? =
+        if (filterMode == MODE_POSITION) gasStations.mapNotNull { it.distanceKm }.maxOrNull() else null
+
     val fetchAndFit: suspend (Location?, String, Int) -> Unit = { loc, fuelType, numStations ->
         isLoading = true
-        val regionFilter = if (filterMode == "Région") selectedRegion else null
-        val radiusFilter = if (filterMode == "Rayon") selectedRadiusKm else null
-        val fetchedStations = gasStationRepository.getGasStations(loc, fuelType, numStations, radiusKm = radiusFilter, region = regionFilter)
-        gasStations.clear()
-        gasStations.addAll(fetchedStations)
+        try {
+            val center = pinLocation?.let { pin ->
+                Location("pin").apply { latitude = pin.latitude; longitude = pin.longitude }
+            } ?: loc
+            val regionFilter = if (filterMode == MODE_REGION) selectedRegion else null
+            val radiusFilter = if (filterMode == MODE_RADIUS) selectedRadiusKm else null
+            val force = forceNextRefresh
+            forceNextRefresh = false
+            val fetchedStations = gasStationRepository.getGasStations(
+                center, fuelType, numStations,
+                radiusKm = radiusFilter,
+                region = regionFilter,
+                nearestOnly = filterMode == MODE_POSITION,
+                forceRefresh = force
+            )
+            gasStations.clear()
+            gasStations.addAll(fetchedStations)
 
-        if (fetchedStations.isNotEmpty()) {
-            val boundsBuilder = LatLngBounds.builder()
-            loc?.let { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
-            fetchedStations.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
-            try {
-                cameraPositionState.animate(
-                    CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120)
-                )
-            } catch (e: Exception) {
-                Log.e("GasStationApp", "Camera fit failed", e)
+            if (fetchedStations.isNotEmpty()) {
+                val boundsBuilder = LatLngBounds.builder()
+                center?.let { c ->
+                    boundsBuilder.include(LatLng(c.latitude, c.longitude))
+                    // Fit the whole circle, not just the stations inside it.
+                    val r = fetchedStations.mapNotNull { it.distanceKm }.maxOrNull()
+                    if (filterMode == MODE_POSITION && r != null) {
+                        val dLat = r / 111.32
+                        val dLon = r / (111.32 * cos(Math.toRadians(c.latitude)))
+                        boundsBuilder.include(LatLng(c.latitude + dLat, c.longitude + dLon))
+                        boundsBuilder.include(LatLng(c.latitude - dLat, c.longitude - dLon))
+                    }
+                }
+                fetchedStations.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
+                try {
+                    cameraPositionState.animate(
+                        CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120)
+                    )
+                } catch (e: Exception) {
+                    Log.e("GasStationApp", "Camera fit failed", e)
+                }
             }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     LaunchedEffect(Unit) {
@@ -236,15 +277,16 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
         fetchAndFit(userLocation, selectedFuelType, maxStationsToShow)
     }
 
-    LaunchedEffect(selectedFuelType, maxStationsToShow, selectedRegion, filterMode, selectedRadiusKm) {
+    LaunchedEffect(selectedFuelType, maxStationsToShow, selectedRegion, filterMode, selectedRadiusKm, pinLocation, refreshTrigger) {
         if (userLocation != null || gasStations.isNotEmpty()) {
             fetchAndFit(userLocation, selectedFuelType, maxStationsToShow)
         }
     }
 
-    LaunchedEffect(filterMode, selectedRegion, selectedRadiusKm) {
+    LaunchedEffect(filterMode, selectedRegion, selectedRadiusKm, selectedFuelType) {
         prefs.edit()
             .putString("filterMode", filterMode)
+            .putString("selectedFuelType", selectedFuelType)
             .putString("selectedRegion", selectedRegion)
             .putFloat("selectedRadiusKm", selectedRadiusKm.toFloat())
             .apply()
@@ -259,8 +301,26 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
             GoogleMap(
                 modifier = Modifier.fillMaxSize(),
                 cameraPositionState = cameraPositionState,
-                uiSettings = MapUiSettings(zoomControlsEnabled = true, zoomGesturesEnabled = true)
+                uiSettings = MapUiSettings(zoomControlsEnabled = true, zoomGesturesEnabled = true),
+                onMapLongClick = { pinLocation = it }
             ) {
+                if (searchCenter != null && circleRadiusKm != null) {
+                    Circle(
+                        center = searchCenter,
+                        radius = circleRadiusKm * 1000.0,
+                        strokeColor = Color(0xCC1565C0),
+                        strokeWidth = 4f,
+                        fillColor = Color(0x221565C0)
+                    )
+                }
+                pinLocation?.let {
+                    Marker(
+                        state = rememberUpdatedMarkerState(position = it),
+                        title = "Centre de recherche",
+                        snippet = "Appuie sur ⌖ pour revenir à ta position",
+                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE)
+                    )
+                }
                 val prices = gasStations.mapNotNull { station ->
                     when (selectedFuelType) {
                         "Ordinaire" -> station.regularPrice
@@ -348,35 +408,12 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Row 1: Fuel | Stations | (spacer) | Preferences
+                // Row 1: Stations | (spacer) | Preferences
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(modifier = Modifier.shadow(4.dp, RoundedCornerShape(8.dp))) {
-                        Button(
-                            onClick = { fuelMenuExpanded = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xE8F5F5F5), contentColor = Color.Black),
-                            shape = RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF888888)),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Text(selectedFuelType)
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        DropdownMenu(
-                            expanded = fuelMenuExpanded,
-                            onDismissRequest = { fuelMenuExpanded = false },
-                            modifier = Modifier.background(Color(0xE8F5F5F5)).border(1.dp, Color(0xFF888888), RoundedCornerShape(8.dp))
-                        ) {
-                            listOf("Ordinaire", "Super", "Diesel").forEach { option ->
-                                DropdownMenuItem(text = { Text(option, color = Color.Black) }, onClick = { selectedFuelType = option; fuelMenuExpanded = false })
-                            }
-                        }
-                    }
                     Box(modifier = Modifier.shadow(4.dp, RoundedCornerShape(8.dp))) {
                         Button(
                             onClick = { stationsMenuExpanded = true },
@@ -423,17 +460,27 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
                     .background(Color(0xE8F5F5F5), RoundedCornerShape(50))
                     .border(1.dp, Color(0xFF888888), RoundedCornerShape(50))
             ) {
-                IconButton(onClick = { if (!isLoading) scope.launch { refreshLocation(); fetchAndFit(userLocation, selectedFuelType, maxStationsToShow) } }) {
+                // "My location": drop the pin, re-centre on the user, fetch fresh prices.
+                IconButton(onClick = {
+                    if (!isLoading) scope.launch {
+                        refreshLocation()
+                        pinLocation = null
+                        forceNextRefresh = true
+                        refreshTrigger++
+                    }
+                }) {
                     if (isLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color(0xFF444444), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.Black)
+                        Icon(Icons.Default.MyLocation, contentDescription = "Ma position", tint = Color.Black)
                     }
                 }
             }
 
             if (showPreferences) {
                 PreferencesDialog(
+                    fuelType = selectedFuelType,
+                    onFuelTypeChange = { selectedFuelType = it },
                     filterMode = filterMode,
                     onFilterModeChange = { filterMode = it },
                     selectedRegion = selectedRegion,
@@ -446,6 +493,14 @@ fun GasStationApp(fusedLocationClient: FusedLocationProviderClient) {
         }
     }
 }
+
+const val MODE_REGION = "Région"
+const val MODE_POSITION = "Position"
+const val MODE_RADIUS = "Rayon"
+
+// The fixed-radius filter is kept but hidden: the circle mode replaced it.
+// Flip to true to bring the "Rayon" option back in the settings.
+const val SHOW_RADIUS_SETTING = false
 
 val quebecRegions = listOf(
     "Abitibi-Témiscamingue",
@@ -469,6 +524,8 @@ val quebecRegions = listOf(
 
 @Composable
 fun PreferencesDialog(
+    fuelType: String,
+    onFuelTypeChange: (String) -> Unit,
     filterMode: String,
     onFilterModeChange: (String) -> Unit,
     selectedRegion: String,
@@ -486,25 +543,59 @@ fun PreferencesDialog(
         title = { Text("Préférences") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Mode de filtre", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    listOf("Région", "Rayon").forEach { mode ->
+                Text("Carburant", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                // Stacked: three options side by side don't fit a phone-width dialog.
+                Column {
+                    listOf("Ordinaire", "Super", "Diesel").forEach { option ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .selectable(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
-                                .padding(end = 16.dp)
+                                .fillMaxWidth()
+                                .selectable(selected = fuelType == option, onClick = { onFuelTypeChange(option) })
                         ) {
-                            RadioButton(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
-                            Text(mode, modifier = Modifier.padding(start = 4.dp))
+                            RadioButton(selected = fuelType == option, onClick = { onFuelTypeChange(option) })
+                            Text(option, fontSize = 14.sp)
                         }
                     }
                 }
 
-                Text(if (filterMode == "Région") "Région" else "Rayon", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                Box {
+                Text("Chercher autour de", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Région", modifier = Modifier.padding(end = 8.dp))
+                    Switch(
+                        checked = filterMode != MODE_REGION,
+                        onCheckedChange = { onFilterModeChange(if (it) MODE_POSITION else MODE_REGION) }
+                    )
+                    Text("Ma position", modifier = Modifier.padding(start = 8.dp))
+                }
+                if (filterMode != MODE_REGION) {
+                    Text(
+                        "Le cercle part de ta position, ou d'une épingle (appui long sur la carte). " +
+                            "Plus tu demandes de stations, plus il s'élargit.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF555555)
+                    )
+                }
+
+                if (SHOW_RADIUS_SETTING && filterMode != MODE_REGION) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        listOf(MODE_POSITION, MODE_RADIUS).forEach { mode ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .selectable(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
+                                    .padding(end = 16.dp)
+                            ) {
+                                RadioButton(selected = filterMode == mode, onClick = { onFilterModeChange(mode) })
+                                Text(if (mode == MODE_RADIUS) "Rayon fixe" else "Selon le nb de stations", modifier = Modifier.padding(start = 4.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (filterMode == MODE_REGION || filterMode == MODE_RADIUS) Box {
                     Button(
-                        onClick = { if (filterMode == "Région") regionMenuExpanded = true else radiusMenuExpanded = true },
+                        onClick = { if (filterMode == MODE_REGION) regionMenuExpanded = true else radiusMenuExpanded = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF0F0F0), contentColor = Color.Black),
                         shape = RoundedCornerShape(8.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF888888)),
@@ -512,14 +603,14 @@ fun PreferencesDialog(
                         modifier = Modifier.height(44.dp)
                     ) {
                         Text(
-                            if (filterMode == "Région") selectedRegion else "${selectedRadiusKm.toInt()} km",
+                            if (filterMode == MODE_REGION) selectedRegion else "${selectedRadiusKm.toInt()} km",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
-                    if (filterMode == "Région") {
+                    if (filterMode == MODE_REGION) {
                         DropdownMenu(
                             expanded = regionMenuExpanded,
                             onDismissRequest = { regionMenuExpanded = false }

@@ -8,10 +8,15 @@ saches où faire le plein sans faire le tour de la ville.
 
 ## Ce que ça fait
 
-- Te localise et affiche les stations proches sur Google Maps
-- Choix du type de carburant
-- Limite par nombre de stations ou par rayon (km)
-- Bouton pour rafraîchir ta position et les prix
+- Te localise et affiche les stations proches sur Google Maps, avec des
+  prix colorés du vert (moins cher) au rouge
+- **Ma position** : un cercle autour de toi avec les N stations les plus
+  proches — plus tu en demandes, plus le cercle s'élargit
+- **Épingle** : un appui long sur la carte déplace le centre du cercle
+  ailleurs (le chalet, le chemin du retour…)
+- Le bouton ⌖ enlève l'épingle, te recentre et recharge les prix
+- Ou cherche par **région** administrative, au choix dans les préférences
+- Carburant (ordinaire, super, diesel) dans les préférences
 
 Les données viennent du fichier public de la Régie de l'énergie du Québec :
 `https://regieessencequebec.ca/stations.geojson.gz`.

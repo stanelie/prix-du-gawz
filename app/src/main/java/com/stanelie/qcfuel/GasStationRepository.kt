@@ -32,19 +32,36 @@ class GasStationRepository {
         coerceInputValues = true
     }
 
+    // The whole province is one download; keep it briefly so moving the pin
+    // or changing a setting doesn't fetch it again.
+    private var cachedStations: List<GasStation>? = null
+    private var cachedAtMs = 0L
+    private val CACHE_TTL_MS = 5 * 60 * 1000L
+
+    /**
+     * @param center where distances are measured from (user position or dropped pin)
+     * @param nearestOnly keep the [maxStations] closest to [center] (the circle mode);
+     *        otherwise rank by a price/distance score
+     * @param forceRefresh ignore the cache and download fresh prices
+     */
     suspend fun getGasStations(
-        userLocation: Location?,
+        center: Location?,
         fuelType: String,
         maxStations: Int,
         radiusKm: Double? = null,
-        region: String? = "Capitale-Nationale"
+        region: String? = "Capitale-Nationale",
+        nearestOnly: Boolean = false,
+        forceRefresh: Boolean = false
     ): List<GasStation> {
         return withContext(Dispatchers.IO) {
             try {
-                val geoJsonBytes = fetchGeoJsonBytes()
-                val geoJsonFeatureCollection = loadGeoJsonFromBytes(geoJsonBytes)
-                val rawStations = geojsonToGasStationList(geoJsonFeatureCollection)
-                processStations(rawStations, userLocation, fuelType, maxStations, radiusKm, region)
+                val now = System.currentTimeMillis()
+                val rawStations = cachedStations?.takeIf { !forceRefresh && now - cachedAtMs < CACHE_TTL_MS }
+                    ?: geojsonToGasStationList(loadGeoJsonFromBytes(fetchGeoJsonBytes())).also {
+                        cachedStations = it
+                        cachedAtMs = now
+                    }
+                processStations(rawStations, center, fuelType, maxStations, radiusKm, region, nearestOnly)
             } catch (e: Exception) {
                 Log.e("GasStationRepository", "Error fetching or processing gas stations: ", e)
                 emptyList()
@@ -175,7 +192,8 @@ class GasStationRepository {
         fuelType: String,
         maxStations: Int,
         radiusKm: Double?,
-        region: String? = null
+        region: String? = null,
+        nearestOnly: Boolean = false
     ): List<GasStation> {
         var filteredStations = rawStations.filter { it.getPrice(fuelType) != null }
 
@@ -197,6 +215,11 @@ class GasStationRepository {
 
             if (radiusKm != null) {
                 filteredStations = filteredStations.filter { it.distanceKm != null && it.distanceKm <= radiusKm }
+            }
+
+            if (nearestOnly) {
+                // Circle mode: the N closest stations; the circle grows to reach the Nth.
+                return filteredStations.sortedBy { it.distanceKm }.take(maxStations)
             }
 
             // Normalize prices and distances for ranking
