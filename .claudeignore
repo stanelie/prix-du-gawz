@@ -1,0 +1,37 @@
+# Build and Output
+build/
+bin/
+gen/
+out/
+.gradle/
+captures/
+
+# IDE Specific
+.idea/
+*.iml
+.DS_Store
+*.swp
+
+# Dependencies
+node_modules/
+captures/
+
+# Android Specific
+*.apk
+*.ap_
+*.dex
+*.class
+local.properties
+
+# Resources & Assets (Optional - exclude if too large)
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.svg
+*.mp4
+*.wav
+*.mp3
+
+# ProGuard / R8
+proguard/
