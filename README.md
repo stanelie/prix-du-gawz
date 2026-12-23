@@ -32,3 +32,11 @@ Les données viennent du fichier public de la Régie de l'énergie du Québec :
    ```
 
 3. `./gradlew assembleDebug`
+
+## Installer sur ton téléphone
+
+Chaque changement fusionné dans `main` devient une
+[release GitHub](https://github.com/stanelie/prix-du-gawz/releases) avec un APK
+signé, compilé dans le nuage. Avec [Obtainium](https://obtainium.imranr.dev/),
+ajoute `https://github.com/stanelie/prix-du-gawz` et les mises à jour arrivent
+toutes seules. Les détails sont dans [docs/ci.md](docs/ci.md).
